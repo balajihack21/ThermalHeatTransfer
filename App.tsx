@@ -48,29 +48,58 @@ const App = () => {
   const [loadingContent, setLoadingContent] = useState(false);
 
   // Fetch content when topic changes
-  useEffect(() => {
-    if (currentView === View.LESSON) {
-      const fetchContent = async () => {
-        setLoadingContent(true);
-        setDiagramSvg(null); // Reset diagram
-        try {
-          // Parallel fetch for speed
-          const [text, svg] = await Promise.all([
-            generateLessonContent(activeTopic, activeUnit.title),
-            generateDiagramSvg(activeTopic)
-          ]);
-          setLessonContent(text || "Content unavailable.");
-          setDiagramSvg(svg);
-        } catch (e) {
-          console.error(e);
-          setLessonContent("Error loading content. Please check API Key.");
-        } finally {
-          setLoadingContent(false);
-        }
-      };
-      fetchContent();
+  // Simple in-memory cache to avoid repeat requests
+const lessonCache = new Map<string, { text: string; svg: string | null }>();
+
+useEffect(() => {
+  if (currentView !== View.LESSON) return;
+
+  let isCancelled = false;
+
+  const fetchContent = async () => {
+    setLoadingContent(true);
+
+    const cacheKey = `${activeUnit.id}:${activeTopic}`;
+    if (lessonCache.has(cacheKey)) {
+      const cached = lessonCache.get(cacheKey)!;
+      setLessonContent(cached.text);
+      setDiagramSvg(cached.svg);
+      setLoadingContent(false);
+      return;
     }
-  }, [activeTopic, activeUnit, currentView]);
+
+    setDiagramSvg(null); // Reset diagram
+
+    try {
+      // Fetch lesson text first
+      const text = await generateLessonContent(activeTopic, activeUnit.title);
+      if (isCancelled) return;
+      setLessonContent(text || "Content unavailable.");
+
+      // Fetch SVG only if needed
+      const svg = await generateDiagramSvg(activeTopic);
+      if (isCancelled) return;
+      setDiagramSvg(svg);
+
+      // Save to cache
+      lessonCache.set(cacheKey, { text, svg });
+    } catch (e) {
+      console.error("Content fetch failed:", e);
+      if (!isCancelled) setLessonContent("Error loading content. Please check API Key or quota.");
+    } finally {
+      if (!isCancelled) setLoadingContent(false);
+    }
+  };
+
+  // Debounce to avoid rapid-fire API calls on fast topic switching
+  const timer = setTimeout(() => fetchContent(), 300);
+
+  return () => {
+    clearTimeout(timer);
+    isCancelled = true; // Prevent state updates if component unmounted
+  };
+}, [activeTopic, activeUnit, currentView]);
+
 
   const toggleSidebar = () => setSidebarOpen(!sidebarOpen);
 
@@ -173,10 +202,18 @@ const App = () => {
             </h2>
           </div>
           {/* Simple API Key status indicator (mock) */}
-          <div className="flex items-center gap-2">
-            <div className={`w-2 h-2 rounded-full ${process.env.API_KEY ? 'bg-green-500' : 'bg-red-500'}`}></div>
-            <span className="text-xs font-medium text-slate-500">Gemini {process.env.API_KEY ? 'Connected' : 'Missing Key'}</span>
-          </div>
+          {/* Simple API Key status indicator */}
+<div className="flex items-center gap-2">
+  <div
+    className={`w-2 h-2 rounded-full ${
+      import.meta.env.VITE_GEMINI_API_KEY ? 'bg-green-500' : 'bg-red-500'
+    }`}
+  ></div>
+  <span className="text-xs font-medium text-slate-500">
+    Gemini {import.meta.env.VITE_GEMINI_API_KEY ? 'Connected' : 'Missing Key'}
+  </span>
+</div>
+
         </header>
 
         {/* Content Area */}

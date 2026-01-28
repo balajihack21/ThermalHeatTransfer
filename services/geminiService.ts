@@ -1,41 +1,57 @@
-
 import { GoogleGenAI, Type } from "@google/genai";
 import { QuizQuestion } from "../types";
 
-const API_KEY = process.env.API_KEY || '';
-const ai = new GoogleGenAI({ apiKey: API_KEY });
+/**
+ * Lazy, safe Gemini client initialization
+ * (prevents crashes during module import)
+ */
+let ai: GoogleGenAI | null = null;
+
+const getAI = () => {
+  if (!ai) {
+    const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
+    if (!apiKey) {
+      throw new Error("Gemini API key missing. Check VITE_GEMINI_API_KEY.");
+    }
+    ai = new GoogleGenAI({ apiKey });
+  }
+  return ai;
+};
 
 // Models
-const TEXT_MODEL = 'gemini-3-flash-preview';
-const TUTOR_MODEL = 'gemini-3-pro-preview';
+const TEXT_MODEL = "gemini-3-flash-preview";
+const TUTOR_MODEL = "gemini-3-pro-preview";
 
 /**
- * Generates educational content for a specific topic.
+ * Generates educational lesson content
  */
-export const generateLessonContent = async (topic: string, unit: string) => {
-  if (!API_KEY) throw new Error("API Key missing");
-
+export const generateLessonContent = async (
+  topic: string,
+  unit: string
+): Promise<string> => {
   const prompt = `
-    You are an expert Engineering Professor specializing in Heat and Mass Transfer.
-    Create a concise but comprehensive lesson on the topic: "${topic}" from the unit "${unit}".
-    
-    Structure the response in Markdown:
-    1. **Concept Definition**: Clear explanation.
-    2. **Mathematical Formulation**: Relevant formulas (use clean text representation or LaTeX like $E=mc^2$).
-    3. **Key Insights**: Bullet points on physical significance.
-    4. **Real-world Example**: A practical engineering application.
-    5. **Diagram Description**: A text description of what a diagram for this concept would look like.
-  `;
+You are an expert Engineering Professor specializing in Heat and Mass Transfer.
+Create a concise but comprehensive lesson on the topic: "${topic}" from the unit "${unit}".
+
+Structure the response in Markdown:
+1. **Concept Definition**
+2. **Mathematical Formulation**
+3. **Key Insights**
+4. **Real-world Example**
+5. **Diagram Description**
+`;
 
   try {
-    const response = await ai.models.generateContent({
+    const response = await getAI().models.generateContent({
       model: TEXT_MODEL,
       contents: prompt,
       config: {
-        systemInstruction: "You are a rigorous engineering tutor. Provide accurate, professional, and clear explanations.",
-      }
+        systemInstruction:
+          "You are a rigorous engineering tutor. Be accurate, concise, and professional.",
+      },
     });
-    return response.text;
+
+    return response.text || "No content generated.";
   } catch (error) {
     console.error("Lesson generation failed:", error);
     return "Failed to load lesson content.";
@@ -43,43 +59,51 @@ export const generateLessonContent = async (topic: string, unit: string) => {
 };
 
 /**
- * Generates an SVG code string for a diagram.
+ * Generates SVG diagram code
  */
-export const generateDiagramSvg = async (topic: string) => {
-  if (!API_KEY) return null;
-
+export const generateDiagramSvg = async (
+  topic: string
+): Promise<string | null> => {
   const prompt = `
-    Create a simple, schematic SVG code (raw <svg> string) explaining: "${topic}".
-    Use engineering schematic style. Ensure viewBox="0 0 400 300".
-  `;
+Create a simple engineering-style SVG diagram (raw <svg> only)
+for the topic: "${topic}".
+Use viewBox="0 0 400 300".
+`;
 
   try {
-    const response = await ai.models.generateContent({
+    const response = await getAI().models.generateContent({
       model: TEXT_MODEL,
       contents: prompt,
     });
+
     let svg = response.text || "";
-    svg = svg.replace(/```xml/g, '').replace(/```svg/g, '').replace(/```/g, '').trim();
-    return svg.startsWith('<svg') ? svg : null;
+    svg = svg
+      .replace(/```xml|```svg|```/g, "")
+      .trim();
+
+    return svg.startsWith("<svg") ? svg : null;
   } catch (error) {
+    console.error("SVG generation failed:", error);
     return null;
   }
 };
 
 /**
- * Generates quiz questions with robust error handling.
+ * Generates quiz questions
  */
-export const generateQuizQuestions = async (unitTitle: string, difficulty: string): Promise<QuizQuestion[]> => {
-  if (!API_KEY) throw new Error("API Key missing");
-
+export const generateQuizQuestions = async (
+  unitTitle: string,
+  difficulty: string
+): Promise<QuizQuestion[]> => {
   const prompt = `
-    Generate 3 ${difficulty} level multiple choice questions for the engineering unit: "${unitTitle}".
-    Return purely a JSON array. 
-    Schema: [{ "id": number, "question": "string", "options": ["s1", "s2", "s3", "s4"], "correctAnswerIndex": number, "explanation": "string", "difficulty": "${difficulty}" }]
-  `;
+Generate 3 ${difficulty} level multiple choice questions
+for the engineering unit "${unitTitle}".
+
+Return ONLY valid JSON array.
+`;
 
   try {
-    const response = await ai.models.generateContent({
+    const response = await getAI().models.generateContent({
       model: TEXT_MODEL,
       contents: prompt,
       config: {
@@ -91,19 +115,28 @@ export const generateQuizQuestions = async (unitTitle: string, difficulty: strin
             properties: {
               id: { type: Type.INTEGER },
               question: { type: Type.STRING },
-              options: { type: Type.ARRAY, items: { type: Type.STRING } },
+              options: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
               correctAnswerIndex: { type: Type.INTEGER },
               explanation: { type: Type.STRING },
-              difficulty: { type: Type.STRING }
+              difficulty: { type: Type.STRING },
             },
-            required: ["id", "question", "options", "correctAnswerIndex", "explanation", "difficulty"]
-          }
-        }
-      }
+            required: [
+              "id",
+              "question",
+              "options",
+              "correctAnswerIndex",
+              "explanation",
+              "difficulty",
+            ],
+          },
+        },
+      },
     });
-    
-    const text = response.text.trim();
-    return JSON.parse(text);
+
+    return JSON.parse(response.text || "[]");
   } catch (error) {
     console.error("Quiz generation failed:", error);
     return [];
@@ -111,44 +144,48 @@ export const generateQuizQuestions = async (unitTitle: string, difficulty: strin
 };
 
 /**
- * Chat with the AI Tutor, aware of the provided PDF link as default source.
+ * AI Tutor chat (PDF-aware)
  */
 export const sendTutorMessage = async (
-  message: string, 
-  history: {role: string, parts: {text: string}[]}[], 
+  message: string,
+  history: { role: string; parts: { text: string }[] }[],
   fileBase64?: string,
-  mimeType: string = 'application/pdf'
-) => {
-  if (!API_KEY) throw new Error("API Key missing");
-
+  mimeType: string = "application/pdf"
+): Promise<string> => {
   const parts: any[] = [{ text: message }];
-  
+
   if (fileBase64) {
     parts.unshift({
-      inlineData: { data: fileBase64, mimeType: mimeType }
+      inlineData: {
+        data: fileBase64,
+        mimeType,
+      },
     });
   }
 
   try {
-    const chat = ai.chats.create({
+    const chat = getAI().chats.create({
       model: TUTOR_MODEL,
       config: {
-        systemInstruction: `You are the ThermoMaster AI Tutor.
-        PRIMARY SOURCE: You have access to the knowledge within the document at https://drive.google.com/file/d/1hq_VegisUcJbj84iFerwpdRaQykznxjG/view.
-        When asked theory or analytical problems, use this document as your primary reference and source of truth.
-        If a user provides a new document, prioritize the new document for that specific query.
-        Be precise with engineering formulas and units.`,
+        systemInstruction: `
+You are the ThermoMaster AI Tutor.
+
+Primary reference:
+https://drive.google.com/file/d/1hq_VegisUcJbj84iFerwpdRaQykznxjG/view
+
+Use correct engineering formulas, units, and reasoning.
+`,
       },
-      history: history.map(h => ({
-        role: h.role,
-        parts: h.parts
-      }))
+      history,
     });
 
-    const result = await chat.sendMessage({ message: { parts: parts } });
-    return result.text;
+    const result = await chat.sendMessage({
+      message: { parts },
+    });
+
+    return result.text || "No response generated.";
   } catch (error) {
-    console.error("Chat failed:", error);
-    return "I'm having trouble connecting to the knowledge base. Please try again.";
+    console.error("Tutor chat failed:", error);
+    return "I'm having trouble connecting right now. Please try again.";
   }
 };
